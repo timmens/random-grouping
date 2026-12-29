@@ -7,81 +7,103 @@
 
 # Introduction
 
-This package exports a single function called `create_matching` which can be used to
-create matchings for recurring meetings from a varying but overlapping set of members.
-In particular, the internal algorithm makes sure that matchings at different meetings
-are mixed.
+Use `randomgroups` to split attendees into small groups for recurring meetings.
+It samples candidate groupings and scores them against past meetings to discourage
+repeat pairings. A new partner every time is not guaranteed.
 
 # Installation
 
-The package can be installed via pip. To do so, type the following commands in your
-favorite terminal emulator:
-
-```console
-$ pip install randomgroups
-```
+From the root of this checkout, run `python -m pip install .` in your virtual
+environment. The examples below use the API on this branch.
 
 # Usage
 
-The code expects a data file containing *id*, *name*, and *joins* columns, where *id* is
-used internally to keep track of matchings, *name* is a str column which is used when
-creating the human-readable output and *joins* is a {0, 1} column which denotes if the
-given individual wants to join the current meeting. An example file is given here
-[names.csv](https://github.com/timmens/random-grouping/blob/main/tests/data/names.csv).
-Note that the rows in *id* column have to be unique. If new individuals wish to be added
-these individuals simply need to be appended to the data file, the code will update all
-further files automatically.
+## Preview a meeting
 
-**First Time Use:**
+Save this as `names.csv` in an empty directory. Keep each integer `id` unique
+and stable across meetings. Set `joins` to 1 for attendees and 0 for absentees.
+Use `name` for the label to display. The last two columns are optional.
 
-If no prior matchings have been recorded you can create a new set of groups by running
-the following lines in a Python shell
-
-```python
-from randomgroups import create_matching
-
-names_path = "/path/to/names.csv"
-output_path = "/path/to/folder/where/to/store/output/data"
-
-create_matching(
-    names_path=names_path,
-    output_path=output_path,
-    min_size=2,
-)
+```csv
+id,name,joins,status,wants_mixing
+1,Ada,1,student,0
+2,Bo,1,student,0
+3,Cam,1,faculty,0
+4,Dee,1,faculty,0
+5,Eli,0,student,1
 ```
 
-Here the argument `min_size` denotes the minimum number of members in a group. In the
-folder `output_path` two files will be created. One, `matchings.txt` which contain the
-named matchings for the current meeting, and second, `matchings_history.csv` which
-contains information on matchings. The latter file needs to be saved since it will be
-used in subsequent function calls. Example files are given here:
-[matching.txt](https://github.com/timmens/random-grouping/blob/main/tests/data/matching.txt),
-[matchings_history.csv](https://github.com/timmens/random-grouping/blob/main/tests/data/matchings_history.csv).
+Run the following snippets in order from that directory, in one Python session.
 
-*Remark:* If the files `names.csv` is a Google sheet which is updated on a regular basis
-it can be sensible not to download the file but to provide a link to the sheet directly.
-In the case with Google sheets this is easily done by opening the Google sheet and then
-publishing the document in the file options. This creates a link to a downloadable csv
-file which updates when the Google sheet is updated. This URL can then be passed to
-`names_path`.
+```python
+from pathlib import Path
 
-**Subsequent Usage:**
+from randomgroups.create_matching import create_matching
 
-Once the file `matchings_history.csv` has been created one can further pass the path of
-this file to the function call via `matchings_history_path=...`. The previous matchings
-will then influence new group formations.
+preview = create_matching("names.csv", min_size=2, return_results=True)
+print(preview["matching_str"])
+```
 
-**Assortative Matching:**
+You should see two pairs. Eli is absent. With `return_results=True`, you also
+get the groups as a list of DataFrames in `preview["matching"]` and the updated
+pair counts in `preview["updated_history"]`. Omitting `output_path` keeps the
+preview in memory.
 
-The 'status' column in the names csv-file allows one to distinguish between different
-statuses like 'student' or 'faculty'. One can then use the 'wants_mixing' column to
-specify whether an individual wants to be mixed with people from another group. This is
-not absolute. A float parameter ("mixing_multiplier") can be specified. If this
-parameter is very high it will be less likely that people with a different status and
-which do not want to mix are mixed. In fact, a negative value will make it more likely
-that people with a different status are mixed. Multiple status columns can be used,
-e.g., "status", "status2", etc. and a dict of mixing multipliers can be passed to get
-different mixing multipliers for different status columns.
+## Save two meetings and carry the history forward
+
+```python
+first = Path("meeting-1")
+second = Path("meeting-2")
+first.mkdir()
+second.mkdir()
+
+create_matching("names.csv", output_path=first, n_groups=2)
+create_matching(
+    "names.csv",
+    matchings_history_path=first / "updated_matchings_history.csv",
+    output_path=second,
+    n_groups=2,
+)
+print((second / "matching.txt").read_text())
+```
+
+Each directory contains `matching.txt` for the attendees and
+`updated_matchings_history.csv` for the next meeting. Keep absent members in
+the roster and append new members with fresh IDs. Use a new directory for
+each meeting. With an existing output file, the default is to prompt for a
+filename. Set `overwrite=True` only if you intend to replace the files.
+
+## Prefer groups with a shared status
+
+```python
+grouped = create_matching(
+    "names.csv",
+    assortative_matching=True,
+    mixing_multiplier=5.0,
+    return_results=True,
+)
+print(grouped["matching_str"])
+```
+
+With `assortative_matching=True`, include at least one column whose name
+contains `status`. For mixed groups, a positive multiplier adds a penalty for
+members with `wants_mixing=0` (the default). A value of 1 opts a member out
+of that penalty. A negative multiplier favors mixing instead. These are
+preferences, not constraints. For multiple columns, supply a single multiplier
+or a dictionary with one entry per column, e.g.
+`{"status": 5.0, "status2": 1.0}`.
+
+## Adjust group size and search
+
+- `names_path` accepts a local file path. The reader supports CSV, Excel
+  and Stata files via pandas. Export shared spreadsheets to a local CSV first.
+- `min_size` defaults to 2. Set `n_groups` to request a group count compatible
+  with the minimum. A `max_size` cap can exclude participants. Those with the
+  most prior matches are excluded first.
+- `n_draws` controls how many candidates to compare (default 1,000).
+  `seed` initializes the random generator (default 12345).
+- `penalty_func` scores past pair counts. It defaults to `numpy.exp`. A custom
+  function must return a NumPy array of the same length as its input.
 
 # Contributing
 
